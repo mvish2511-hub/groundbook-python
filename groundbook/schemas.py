@@ -27,7 +27,6 @@ class Interval(BaseModel):
 
     from_at: datetime = Field(alias="from")
     to_at: datetime = Field(alias="to")
-
     @model_validator(mode="after")
     def _length(self):
         if self.to_at > self.from_at:
@@ -66,7 +65,6 @@ class EventTypesOut(BaseModel):
 
 class DayBookingOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
-
     booking_id: str
     event: str
     from_at: UtcZ = Field(serialization_alias="from")
@@ -93,7 +91,6 @@ class BookingIn(Interval):
 
 class BookingCreatedOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
-
     booking_id: str
     ground: str
     event: str
@@ -118,8 +115,6 @@ class BookingOut(BaseModel):
     state: BookingState
 
 
-
-
 class ConfirmOut(BaseModel):
     booking_id: str
     state: BookingState
@@ -131,5 +126,19 @@ class CancelOut(BaseModel):
     state: BookingState
     cancelled_at: UtcZ
     late: bool
+
+class MoveIn(Interval):
+    pass
+
+
+class MoveOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    booking_id: str
+    from_at: UtcZ = Field(serialization_alias="from")
+    to_at: UtcZ = Field(serialization_alias="to")
+    ground_held_from: UtcZ
+    ground_held_to: UtcZ
+    moved_at: UtcZ
+
 
 
