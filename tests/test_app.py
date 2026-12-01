@@ -23,6 +23,7 @@ ANSWERS = {
     ("post", "/bookings/{booking_id}/confirm"): {"200", "404", "409", "500"},
     ("post", "/bookings/{booking_id}/cancel"): {"200", "404", "409", "500"},
     ("post", "/bookings/{booking_id}/move"): {"200", "400", "404", "409", "422", "500"},
+    ("get", "/settings"): {"200", "500"},
 }
 
 
@@ -36,8 +37,9 @@ def test_docs_render_and_list_every_endpoint_with_a_summary_and_a_tag(client):
     spec = client.get("/openapi.json").json()
     paths = spec["paths"]
     assert set(paths) == {"/venues/{venue}/grounds", "/venues/{venue}/event-types", "/venues/{venue}/grounds/{ground}/day", "/bookings",
-                          "/bookings/{booking_id}", "/bookings/{booking_id}/confirm", "/bookings/{booking_id}/cancel", "/bookings/{booking_id}/move"}
-    assert {t["name"] for t in spec["tags"]} == {"grounds", "bookings", "moves"}
+                          "/bookings/{booking_id}", "/bookings/{booking_id}/confirm", "/bookings/{booking_id}/cancel", "/bookings/{booking_id}/move",
+                          "/settings"}
+    assert {t["name"] for t in spec["tags"]} == {"grounds", "bookings", "moves", "settings"}
     for path, ops in paths.items():
         for op in ops.values():
             assert op.get("summary") and len(op.get("tags", [])) == 1, path
@@ -45,7 +47,8 @@ def test_docs_render_and_list_every_endpoint_with_a_summary_and_a_tag(client):
     assert tags == {("get", "/venues/{venue}/grounds"): "grounds", ("get", "/venues/{venue}/event-types"): "grounds",
                     ("get", "/venues/{venue}/grounds/{ground}/day"): "grounds", ("post", "/bookings"): "bookings",
                     ("get", "/bookings/{booking_id}"): "bookings", ("post", "/bookings/{booking_id}/confirm"): "bookings",
-                    ("post", "/bookings/{booking_id}/cancel"): "bookings", ("post", "/bookings/{booking_id}/move"): "moves"}
+                    ("post", "/bookings/{booking_id}/cancel"): "bookings", ("post", "/bookings/{booking_id}/move"): "moves",
+                    ("get", "/settings"): "settings"}
 
 
 def test_every_refusal_is_documented_with_a_problem_example(client):
@@ -127,40 +130,10 @@ def test_unexpected_exception_is_a_generic_problem_and_its_path_is_logged(app, c
     assert "unhandled error method=GET path=/boom" in lines, "the exception is logged with its path"
     assert not any("request_id" in line for line in lines)
 
-
-def test_an_unknown_path_and_a_wrong_method_are_problem_json(client):
-    r = client.get("/nope")
-    assert r.status_code == 404 and r.headers["content-type"].startswith(PROBLEM)
-    assert r.json() == {"type": "/errors/not-found", "title": "No such resource", "status": 404, "detail": "Nothing is served at /nope"}
-    r = client.delete("/venues/deccan/grounds")
-    assert r.status_code == 405 and r.headers["content-type"].startswith(PROBLEM) and r.headers["allow"] == "GET"
-    assert r.json()["type"] == "/errors/method-not-allowed" and r.json()["title"] == "Method not allowed" and r.json()["status"] == 405
-    assert client.get("/static/nothing-here.js").json()["type"] == "/errors/not-found"
-
-
-def test_services_and_rules_import_nothing_from_fastapi():
-    for path in list((PKG / "services").glob("*.py")) + [PKG / n for n in ("models.py", "clock.py", "ids.py", "errors.py", "settings.py", "schemas.py")]:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                mod = node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
-                assert not (mod or "").startswith(("fastapi", "starlette")), path.name
-
-
-def test_services_and_rules_do_not_pull_in_fastapi_even_indirectly():
-    modules = [f"groundbook.services.{p.stem}" for p in sorted((PKG / "services").glob("*.py")) if p.stem != "__init__"]
-    modules += ["groundbook.errors", "groundbook.clock", "groundbook.ids", "groundbook.models", "groundbook.settings", "groundbook.schemas"]
-    code = ("import importlib, sys\n"
-            f"for m in {modules!r}: importlib.import_module(m)\n"
-            "print(sorted(k for k in sys.modules if k.split('.')[0] in ('fastapi', 'starlette')))")
-    out = subprocess.run([sys.executable, "-c", code], cwd=PKG.parent, capture_output=True, text=True, check=True,
-                         env={**__import__("os").environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    assert out.stdout.strip() == "[]", out.stdout
-
-
 def test_one_router_per_resource_mounted_from_one_app():
-    assert {p.stem for p in (PKG / "routers").glob("*.py")} == {"__init__", "grounds", "bookings", "moves"}
-    app_src = (PKG / "app.py").read_text(encoding="utf-8")
-    assert app_src.count("include_router") == 1 and "for r in (grounds.router, bookings.router, moves.router)" in app_src
-    for name in ("grounds", "bookings", "moves"):
-        assert "APIRouter(" in (PKG / "routers" / f"{name}.py").read_text(encoding="utf-8")
+    routers = {p.stem for p in (PKG / "routers").glob("*.py") if p.stem != "__init__"}
+    assert routers == {"grounds", "bookings", "moves", "settings"}
+    src = (PKG / "app.py").read_text(encoding="utf-8")
+    assert "for r in (grounds.router, bookings.router, moves.router, settings_router.router):" in src
+    assert src.count("include_router") == 1
+

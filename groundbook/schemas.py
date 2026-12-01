@@ -2,7 +2,6 @@
 """
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
-
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 BookingState = Literal["requested", "confirmed", "cancelled", "expired"]
@@ -146,10 +145,8 @@ class CancelOut(BaseModel):
     cancelled_at: UtcZ
     late: bool
 
-
 class MoveIn(Interval):
     pass
-
 
 class MoveOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -159,3 +156,10 @@ class MoveOut(BaseModel):
     ground_held_from: UtcZ
     ground_held_to: UtcZ
     moved_at: UtcZ
+
+
+class SettingsOut(BaseModel):
+    hold_hours: int
+    buffers: dict[str, tuple[int, int]]
+
+
