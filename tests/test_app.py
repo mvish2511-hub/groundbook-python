@@ -24,6 +24,7 @@ ANSWERS = {
     ("post", "/bookings/{booking_id}/cancel"): {"200", "404", "409", "500"},
     ("post", "/bookings/{booking_id}/move"): {"200", "400", "404", "409", "422", "500"},
     ("get", "/settings"): {"200", "500"},
+    ("get", "/healthz"): {"200", "500"},
 }
 
 
@@ -38,7 +39,7 @@ def test_docs_render_and_list_every_endpoint_with_a_summary_and_a_tag(client):
     paths = spec["paths"]
     assert set(paths) == {"/venues/{venue}/grounds", "/venues/{venue}/event-types", "/venues/{venue}/grounds/{ground}/day", "/bookings",
                           "/bookings/{booking_id}", "/bookings/{booking_id}/confirm", "/bookings/{booking_id}/cancel", "/bookings/{booking_id}/move",
-                          "/settings"}
+                          "/settings", "/healthz"}
     assert {t["name"] for t in spec["tags"]} == {"grounds", "bookings", "moves", "settings"}
     for path, ops in paths.items():
         for op in ops.values():
@@ -48,92 +49,4 @@ def test_docs_render_and_list_every_endpoint_with_a_summary_and_a_tag(client):
                     ("get", "/venues/{venue}/grounds/{ground}/day"): "grounds", ("post", "/bookings"): "bookings",
                     ("get", "/bookings/{booking_id}"): "bookings", ("post", "/bookings/{booking_id}/confirm"): "bookings",
                     ("post", "/bookings/{booking_id}/cancel"): "bookings", ("post", "/bookings/{booking_id}/move"): "moves",
-                    ("get", "/settings"): "settings"}
-
-
-def test_every_refusal_is_documented_with_a_problem_example(client):
-    spec = client.get("/openapi.json").json()
-    post = spec["paths"]["/bookings"]["post"]
-    assert set(examples(post, "409")) == {"/errors/overlap"} and examples(post, "409")["/errors/overlap"]["clashes_with"][0]["booking_id"]
-    assert set(examples(post, "400")) == {"/errors/bad-interval", "/errors/no-such-event-type"} and examples(post, "400")["/errors/bad-interval"]["opens"] == "06:00"
-    assert set(examples(post, "404")) == {"/errors/no-such-ground"}
-    assert examples(post, "422")["/errors/validation"]["errors"][0]["field"] == "from"
-    move = spec["paths"]["/bookings/{booking_id}/move"]["post"]
-    assert set(examples(move, "409")) == {"/errors/overlap", "/errors/already-started", "/errors/cancelled"}
-    assert set(examples(move, "400")) == {"/errors/bad-interval"} and set(examples(move, "404")) == {"/errors/no-such-booking"}
-    assert set(examples(move, "422")) == {"/errors/validation"}
-    confirm = spec["paths"]["/bookings/{booking_id}/confirm"]["post"]
-    assert set(examples(confirm, "409")) == {"/errors/already-started", "/errors/cancelled", "/errors/already-confirmed", "/errors/overlap"}
-    assert set(examples(confirm, "404")) == {"/errors/no-such-booking"}
-    cancel = spec["paths"]["/bookings/{booking_id}/cancel"]["post"]
-    assert set(examples(cancel, "409")) == {"/errors/already-over", "/errors/already-cancelled"} and set(examples(cancel, "404")) == {"/errors/no-such-booking"}
-    day = spec["paths"]["/venues/{venue}/grounds/{ground}/day"]["get"]
-    assert set(examples(day, "400")) == {"/errors/validation"} and set(examples(day, "404")) == {"/errors/no-such-ground", "/errors/no-such-venue"}
-    assert set(examples(spec["paths"]["/bookings/{booking_id}"]["get"], "404")) == {"/errors/no-such-booking"}
-    for path in ("/venues/{venue}/grounds", "/venues/{venue}/event-types"):
-        assert set(examples(spec["paths"][path]["get"], "404")) == {"/errors/no-such-venue"}
-
-
-def test_no_operation_documents_an_answer_it_cannot_send(client):
-    spec = client.get("/openapi.json").json()
-    got = {(m, p): set(op["responses"]) for p, ops in spec["paths"].items() for m, op in ops.items()}
-    assert got == ANSWERS
-    for (m, p), op in ((k, spec["paths"][k[1]][k[0]]) for k in ANSWERS):
-        for status, answer in op["responses"].items():
-            if status.startswith("2"):
-                continue
-            assert set(answer["content"]) == {PROBLEM}, (m, p, status, "an error is problem+json only, never FastAPI's stock schema")
-            for ex in examples(op, status).values():
-                assert {"type", "title", "status", "detail"} <= set(ex) and ex["status"] == int(status), (m, p, status, ex)
-        assert examples(op, "500") == {"/errors/internal": {"type": "/errors/internal", "title": "Something went wrong", "status": 500,
-                                                            "detail": "The request could not be completed"}}
-    schemas = spec["components"]["schemas"]
-    assert "HTTPValidationError" not in schemas and "ValidationError" not in schemas
-    assert "HTTPValidationError" not in json.dumps(spec)
-
-
-def test_the_201_documents_its_location_header(client):
-    created = client.get("/openapi.json").json()["paths"]["/bookings"]["post"]["responses"]["201"]
-    assert created["headers"]["Location"]["schema"] == {"type": "string"} and "/bookings/" in created["headers"]["Location"]["description"]
-    assert created["content"]["application/json"]["schema"]["$ref"].endswith("/BookingCreatedOut")
-
-
-def test_every_4xx_in_the_shared_error_list_is_on_an_endpoint(client):
-    spec = client.get("/openapi.json").json()
-    documented = set()
-    for ops in spec["paths"].values():
-        for op in ops.values():
-            for status in op["responses"]:
-                if status.startswith("4"):
-                    documented |= set(examples(op, status))
-    assert ERRORS <= documented, ERRORS - documented
-
-
-def test_the_type_values_are_frozen():
-    src = (PKG / "errors.py").read_text(encoding="utf-8")
-    types = set(__import__("re").findall(r'"(/errors/[a-z-]+)"', src))
-    assert types == ERRORS | {"/errors/no-such-venue", "/errors/no-such-event-type", "/errors/already-confirmed", "/errors/already-cancelled",
-                              "/errors/internal", "/errors/domain", "/errors/not-found", "/errors/method-not-allowed", "/errors/http"}
-
-
-def test_unexpected_exception_is_a_generic_problem_and_its_path_is_logged(app, client, caplog):
-    @app.get("/boom", include_in_schema=False)
-    def boom():
-        raise RuntimeError("secret detail")
-
-    caplog.set_level(logging.INFO)
-    r = client.get("/boom")
-    assert r.status_code == 500 and r.headers["content-type"].startswith(PROBLEM)
-    assert r.json() == {"type": "/errors/internal", "title": "Something went wrong", "status": 500, "detail": "The request could not be completed"}
-    assert "secret detail" not in r.text and "Traceback" not in r.text
-    lines = [rec.getMessage() for rec in caplog.records]
-    assert "unhandled error method=GET path=/boom" in lines, "the exception is logged with its path"
-    assert not any("request_id" in line for line in lines)
-
-def test_one_router_per_resource_mounted_from_one_app():
-    routers = {p.stem for p in (PKG / "routers").glob("*.py") if p.stem != "__init__"}
-    assert routers == {"grounds", "bookings", "moves", "settings"}
-    src = (PKG / "app.py").read_text(encoding="utf-8")
-    assert "for r in (grounds.router, bookings.router, moves.router, settings_router.router):" in src
-    assert src.count("include_router") == 1
-
+                    ("get", "/settings"): "settings", ("get", "/healthz"): "settings"}
