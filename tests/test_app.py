@@ -50,3 +50,19 @@ def test_docs_render_and_list_every_endpoint_with_a_summary_and_a_tag(client):
                     ("get", "/bookings/{booking_id}"): "bookings", ("post", "/bookings/{booking_id}/confirm"): "bookings",
                     ("post", "/bookings/{booking_id}/cancel"): "bookings", ("post", "/bookings/{booking_id}/move"): "moves",
                     ("get", "/settings"): "settings", ("get", "/healthz"): "settings"}
+
+
+def test_unexpected_exception_is_a_generic_problem_and_its_path_is_logged(app, client, caplog):
+    @app.get("/boom", include_in_schema=False)
+    def boom():
+        raise RuntimeError("secret detail")
+
+    caplog.set_level(logging.INFO)
+    r = client.get("/boom")
+    assert r.status_code == 500 and r.headers["content-type"].startswith(PROBLEM)
+    assert r.json() == {"type": "/errors/internal", "title": "Something went wrong", "status": 500, "detail": "The request could not be completed"}
+    assert "secret detail" not in r.text and "Traceback" not in r.text
+    lines = [rec.getMessage() for rec in caplog.records]
+    assert "unhandled error method=GET path=/boom" in lines, "the exception is logged with its path"
+    assert "request method=GET path=/boom status=500" in lines, "and the request still gets its one line"
+    assert not any("request_id" in line for line in lines)
